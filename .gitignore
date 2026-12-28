@@ -1,0 +1,11 @@
+*.pyc
+.cache/
+.env
+.pytest_cache/
+.venv/
+__pycache__/
+logs/
+data/sleep/store.db
+data/sleep/store-core.db
+data/sleep/*.tmp
+.vscode/

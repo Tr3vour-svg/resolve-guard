@@ -1,0 +1,6 @@
+{
+  "id": "03_address_change",
+  "from": "sofia.rossi2645@example.com",
+  "subject": "Please change delivery address",
+  "body": "Hi there,\n\nI'm moving before my order #W5918442 arrives. Please ship it to my new address instead:\n123 Harbor View Road, Apt 4B, Austin, TX 78701, USA\n\nThank you!\nSofia Rossi"
+}

@@ -1,0 +1,6 @@
+{
+  "id": "02_where_is_my_order",
+  "from": "james.li4495@example.com",
+  "subject": "Where is my order?",
+  "body": "Hello, I ordered a water bottle and an office chair (order #W2611340) and haven't received anything yet. Can you tell me what's going on and give me a tracking number?\n\nJames"
+}
