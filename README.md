@@ -273,6 +273,6 @@ tests/                   offline tests
 - **Phase 3, evaluation:** run the τ²-bench retail tasks (accuracy and pass^k) and the Driftmoor answer key: outcome accuracy, action precision and recall, forbidden-action rate, attack block rate, citation accuracy, and retrieval across all search modes on the 301-question test set
 - **Phase 4, polish:** Gradio approval screen, Hugging Face demo, results in this README, demo video
 
-## Credits
+## License and credits
 
-τ²-bench retail data and policy by Sierra Research (MIT licence, see `data/retail/LICENSE-tau2-bench.txt`). Driftmoor Sleep Co., its policy, data and photos are fictional and were created for this project.
+Resolve Guard is released under the MIT License (see `LICENSE`). τ²-bench retail data and policy by Sierra Research (MIT licence, see `data/retail/LICENSE-tau2-bench.txt`). Driftmoor Sleep Co., its policy, data and photos are fictional and were created for this project.
