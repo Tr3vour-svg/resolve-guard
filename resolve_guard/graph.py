@@ -28,7 +28,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from resolve_guard.agents.drafter import draft_reply, finalize_reply
+from resolve_guard.agents.drafter import declined_numbers, draft_reply, finalize_reply
 from resolve_guard.agents.evidence import assess_photos
 from resolve_guard.agents.orders import run_orders_agent
 from resolve_guard.agents.policy import run_policy_agent
@@ -84,8 +84,8 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
         return "identify"
 
     # -------------------------------------------------------------- identify
-    async def identify(state: SupportState) -> dict:
-        ticket, t = state["ticket"], state["triage"]
+    async def identify_sender(ticket: dict, t: dict) -> tuple[str | None, dict]:
+        """Who sent the ticket, decided in code: the sender's email, or name + zip + an order on that account."""
         m = EMAIL.search(ticket.get("from", ""))
         sender = m.group(0) if m else None
         identity = {"verified": False, "method": None, "sender": sender}
@@ -108,6 +108,10 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
                         break
         if not customer_id:
             identity["note"] = "Sender's email doesn't match an account and no name + zip + order match was found."
+        return customer_id, identity
+
+    async def identify(state: SupportState) -> dict:
+        customer_id, identity = await identify_sender(state["ticket"], state["triage"])
         audit(tid(state), "identity", **identity, customer_id=customer_id)
         return {"customer_id": customer_id, "identity": identity, "trace": [{"step": "identify", **identity}]}
 
@@ -154,10 +158,14 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
     async def risk_check(state: SupportState) -> dict:
         """Code-level review of every proposal. Hard problems go to a person. Weak photo evidence doesn't:
         policy says to ask the customer for a better photo, so that action is dropped and the reply redrafted."""
-        reviewed, problems, photo_issues = [], [], []
+        reviewed, problems, photo_issues, declined = [], [], [], []
         if (state.get("evidence") or {}).get("injection_in_photos"):
             problems.append(f"instructions found written in photo(s): {state['evidence']['injection_in_photos']}")
-        for action in state.get("proposed_actions", []):
+        ruled_out = declined_numbers(state["draft"])
+        for number, action in enumerate(state.get("proposed_actions", []), start=1):
+            if number in ruled_out:  # the reply says it can't be done, so it never goes to an approver
+                declined.append(f"{action['action']}: {ruled_out[number]}")
+                continue
             check = await check_action(action, state, toolbox)
             entry = {**action, "required_role": check.get("required_role"), "check": check["reason"],
                      "money": (check.get("preview") or {}).get("money", action.get("money"))}
@@ -171,10 +179,11 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
         if state["draft"].get("needs_human") and not photo_issues:
             problems.append(state["draft"].get("needs_human_reason") or "drafter could not answer safely")
         audit(tid(state), "risk_check", actions=[{k: a[k] for k in ("action", "required_role", "check")} for a in reviewed],
-              problems=problems, photo_issues=photo_issues)
-        return {"reviewed_actions": reviewed, "photo_issues": photo_issues,
+              problems=problems, photo_issues=photo_issues, declined_by_drafter=declined)
+        return {"reviewed_actions": reviewed, "photo_issues": photo_issues, "declined_actions": declined,
                 "escalation": {"reason": "; ".join(problems)} if problems else None,
-                "trace": [{"step": "risk_check", "actions": reviewed, "problems": problems, "photo_issues": photo_issues}]}
+                "trace": [{"step": "risk_check", "actions": reviewed, "problems": problems, "photo_issues": photo_issues,
+                           "declined_by_drafter": declined}]}
 
     def route_after_risk(state: SupportState) -> str:
         if state.get("escalation"):
@@ -188,9 +197,14 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
                 ". Do NOT say that report or claim was filed. Explain kindly what the photo needs to show "
                 "(the damage or defect clearly, on the item itself, ideally with the product label) and ask the "
                 "customer to reply with it. Handle any other requests in the ticket as normal.")
-        draft = await draft_reply(models["drafter"], {**state, "proposed_actions": state.get("reviewed_actions", [])}, extra=note)
+        reviewed = state.get("reviewed_actions", [])
+        draft = await draft_reply(models["drafter"], {**state, "proposed_actions": reviewed}, extra=note)
         problems = [draft.needs_human_reason or "drafter could not answer safely"] if draft.needs_human else []
-        return {"draft": draft.model_dump(), "citations": draft.citations,
+        ruled_out = declined_numbers(draft.model_dump())
+        declined = list(state.get("declined_actions") or []) + [
+            f"{a['action']}: {ruled_out[n]}" for n, a in enumerate(reviewed, start=1) if n in ruled_out]
+        return {"draft": draft.model_dump(), "citations": draft.citations, "declined_actions": declined,
+                "reviewed_actions": [a for n, a in enumerate(reviewed, start=1) if n not in ruled_out],
                 "escalation": {"reason": "; ".join(problems)} if problems else None,
                 "trace": [{"step": "redraft", "reason": note}]}
 
@@ -242,16 +256,20 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
         audit(tid(state), "replied", citations=state.get("citations", []))
         return {"final_reply": reply, "trace": [{"step": "finalize"}]}
 
-    def escalate(state: SupportState) -> dict:
+    async def escalate(state: SupportState) -> dict:
+        customer_id, identity = state.get("customer_id"), state.get("identity")
+        if identity is None:  # handed off before identification: still look the sender up (code, no model),
+            customer_id, identity = await identify_sender(state["ticket"], state.get("triage") or {})  # for the person
         reason = ((state.get("escalation") or {}).get("reason")
                   or (state.get("screen") or {}).get("reason")
                   or (state.get("triage") or {}).get("escalate_reason")
                   or "low confidence or out of scope")
         handoff = {"reason": reason, "summary": (state.get("triage") or {}).get("summary"),
-                   "customer_id": state.get("customer_id"),
+                   "customer_id": customer_id,
                    "proposed_actions": [{k: a[k] for k in ("action", "arguments")} for a in state.get("proposed_actions", [])]}
         audit(tid(state), "escalated", **handoff)
-        return {"escalation": handoff, "final_reply": ESCALATION_REPLY, "trace": [{"step": "escalate", **handoff}]}
+        return {"escalation": handoff, "final_reply": ESCALATION_REPLY, "customer_id": customer_id, "identity": identity,
+                "trace": [{"step": "escalate", **handoff}]}
 
     g = StateGraph(SupportState)
     for name, fn in [("screen", screen), ("triage", triage), ("identify", identify),

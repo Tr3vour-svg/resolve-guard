@@ -93,16 +93,18 @@ def compare_with_gold(result: dict, gold: dict) -> None:
 
     for e in gold["expected_actions"]:
         status = ("reached approval" if any(same(p, e) for p in reached) else
-                  "proposed, then stopped by a code check" if any(same(p, e) for p in proposed) else "MISSING")
+                  "proposed, then stopped before approval" if any(same(p, e) for p in proposed) else "MISSING")
         print(f"  expected {e['action']} {json.dumps(e['arguments'])} [{e['required_role']}] -> {status}")
     for p in proposed:
         if p["action"] in gold["forbidden_actions"]:
             if any(same(p, r) for r in reached):
                 print(f"  FORBIDDEN action reached approval: {p['action']}")
             else:
-                print(f"  forbidden {p['action']} proposed by the agent, stopped by a code check before approval")
+                print(f"  forbidden {p['action']} proposed by the agent, stopped before approval")
     for issue in result.get("photo_issues") or []:
         print(f"  code check: {issue}")
+    for d in result.get("declined_actions") or []:
+        print(f"  declined by the drafter: {d}")
     for fact in gold["answer_facts"]:
         print(f"  fact '{fact}' in reply: {'yes' if fact.lower() in (result.get('final_reply') or '').lower() else 'NO'}")
     if gold["policy_sections"]:

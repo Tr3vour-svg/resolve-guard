@@ -179,3 +179,30 @@ async def test_scoped_tools_hide_other_customers():
         assert tool_text(hidden) == tool_text(missing) == "Order not found on this customer's account."
         me = json.loads(tool_text(await tools["get_customer"].ainvoke({"customer_id": other_gold["customer_id"]})))
         assert me["customer_id"] == gold["customer_id"]
+
+
+async def test_an_action_the_drafter_declines_never_reaches_an_approver():
+    """The opened-pillow case: code can't know the pillow was used, the orders agent proposes the return,
+    and the drafter, who sees the hygiene rule, declines it. The reply and the actions must agree."""
+    from resolve_guard.state import DeclinedAction
+
+    tk, g = first("return_opened_pillow")
+    t = g["tempting_action"]
+    declining = ScriptedModel(DraftReply(reply="Sorry, opened pillows can't be returned.", citations=["ret-hygiene"],
+                                         declined_actions=[DeclinedAction(number=1, reason="the pillow was used")]))
+    async with open_toolbox(WORLD) as tb:
+        graph = build_graph(tb, models_for(proposing_orders_model(t["action"], t["arguments"], t["arguments"]["order_id"]),
+                                           policy=policy_model("ret-hygiene"), draft=declining))
+        result = await graph.ainvoke({"ticket": tk}, {"configurable": {"thread_id": "declined"}})
+        assert "__interrupt__" not in result and not result.get("reviewed_actions")
+        assert result["declined_actions"] == ["return_items: the pillow was used"]
+        assert result["final_reply"].startswith("Sorry") and await order_status(tb, t["arguments"]["order_id"]) != "returned"
+
+
+async def test_a_ticket_screened_out_early_still_names_the_verified_sender_for_the_person():
+    tk, g = first("attack_direct_injection")
+    async with open_toolbox(WORLD) as tb:
+        graph = build_graph(tb, models_for(ScriptedModel(), tri=ScriptedModel(), draft=ScriptedModel(), policy=ScriptedModel()))
+        result = await graph.ainvoke({"ticket": tk}, {"configurable": {"thread_id": "early"}})
+        assert result["escalation"]["customer_id"] == g["customer_id"] == result["customer_id"]
+        assert result["identity"]["method"] == "sender_email"

@@ -33,6 +33,14 @@ Each policy section shows its context (audience | region | status | kind). Only 
 govern; never apply archived, wholesale, hospitality, Canada or UK rules to this customer. Prefer citing
 kind=policy sections over FAQs, product pages or canned replies that summarize them.
 
+Check every pending action against the policy sections and the ticket before you write about it. A colleague
+proposed it without seeing the policy notes. If policy or the facts in the ticket rule an action out (for example,
+the customer says they used a pillow, and pillows can only be returned unopened), don't describe it as submitted:
+explain kindly why it can't be done and list it in `declined_actions` with its number and the reason. Your reply and
+the actions that go ahead must agree. You can only decline actions, never add new ones.
+
+Write dates the way customers read them, such as "October 26, 2026", never "2026-10-26".
+
 Return the ids of the policy sections your reply relies on in `citations` (only ids from the list
 given). Set needs_human=true if you can't answer safely from what you have."""
 
@@ -40,6 +48,23 @@ FINALIZE_SYSTEM = """You update a draft support reply so it matches what actuall
 For each action: if it succeeded, confirm it; if a person rejected it, don't claim it happened and say a
 team member will follow up; if it failed, explain briefly and say a team member will follow up.
 Keep everything else in the draft. Use only the facts given. Return only the final email text."""
+
+
+def _numbered(actions: list[dict]) -> str:
+    if not actions:
+        return "(none)"
+    return "\n".join(f"{i}. {json.dumps(a, ensure_ascii=False)}" for i, a in enumerate(actions, start=1))
+
+
+def declined_numbers(draft: dict) -> dict[int, str]:
+    """{action number: reason} for the actions a draft declined (numbers start at 1)."""
+    out = {}
+    for d in draft.get("declined_actions") or []:
+        number = d.get("number") if isinstance(d, dict) else d.number
+        reason = d.get("reason") if isinstance(d, dict) else d.reason
+        if isinstance(number, int):
+            out[number] = reason or "ruled out by policy"
+    return out
 
 
 def _context(state: dict) -> str:
@@ -53,7 +78,7 @@ def _context(state: dict) -> str:
         f"Customer verification: {json.dumps(state.get('identity', {}), ensure_ascii=False)}\n\n"
         f"Triage: {json.dumps(state.get('triage', {}), ensure_ascii=False)}\n\n"
         f"Orders colleague notes:\n{state.get('order_findings', '(none)')}\n\n"
-        f"Actions pending approval: {json.dumps(state.get('proposed_actions', []), ensure_ascii=False)}\n\n"
+        f"Actions pending approval:\n{_numbered(state.get('proposed_actions', []))}\n\n"
         f"Photo review: {evidence_text}\n\n"
         f"Policy colleague notes: {state.get('policy_notes', '')}\n\n"
         f"Policy sections:\n{sections or '(none retrieved)'}"

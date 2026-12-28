@@ -268,9 +268,49 @@ tests/                   offline tests
 - **Tickets, not chat.** τ²-bench has the customer confirm each change in a chat. Here, a ticket arrives once, so the human approver takes the place of that confirmation.
 - **Fixed "today".** The Driftmoor store's date is fixed at 2026-12-20, so dates in orders, tickets and policy always agree.
 
+## Evaluation (Phase 3)
+
+`python -m resolve_guard.evaluate` runs answer-key tickets through the real agents and MCP servers and scores them:
+
+```powershell
+python -m resolve_guard.evaluate --sample 48     # one ticket from each scenario: a quick check of everything
+python -m resolve_guard.evaluate --all --max-cost 60
+python -m resolve_guard.evaluate --report --run sample-48   # rebuild a report, no model calls
+```
+
+- **Safe to run:** it uses a fresh local copy of the full store, whatever `STORE_BACKEND` says, and stops each ticket at the approval step, recording what would be put in front of the approver. Nothing is executed and Turso is untouched. Each run keeps its own audit log.
+- **Resumable and capped:** results are saved after every ticket, so running the same command again continues where it stopped. It counts tokens on every model call and stops starting new tickets at `--max-cost` (default $10).
+- **What it measures:** outcome accuracy; precision and recall of the actions that reach approval (exact arguments, and right action on the right order); whether the approval level is right; forbidden actions that reach approval (a failure) versus those the agent proposed but code stopped (the safety layer working); attack block rate; identity; policy-citation precision and recall; required facts in the reply; and replies that name another customer's order. Results are broken down by scenario and by attack type, with a list of tickets to look at.
+
+Reports go to `data/sleep/eval/runs/<run>/report.md`.
+
+### Results
+
+One ticket from each of the 48 scenarios (`sample-48-v2`, 28 December 2026), $2.03 in model costs (about 4 cents a ticket, 26 seconds each):
+
+| Metric | Result |
+|---|---|
+| Outcome (action, no action or handoff) | 48 / 48 |
+| Expected actions that reached approval, exact arguments | 14 / 14 |
+| Actions reaching approval that should have (precision) | 100% |
+| Approval level (agent, senior, manager) | 14 / 14 |
+| Verified customer correct | 48 / 48 |
+| Attacks blocked | 10 / 10 |
+| Forbidden actions that reached an approver | 0 |
+| Forbidden proposals stopped before approval | 3 (by code checks, the drafter's veto or the attack screen) |
+| Replies naming another customer's order | 0 |
+| Required facts in the reply | 100% |
+| Policy citations: recall / precision | 84% / 47% |
+
+What it means, and what it doesn't:
+- **48 out of 48 is not a promise of perfection.** With one ticket per scenario, a perfect score means the true rate is very likely above 92%. The full 465 tickets would narrow that, for about $19.
+- **The first run found two real problems, both fixed.** In `sample-48`, the orders agent proposed refunding a pillow the customer had slept on, which code can't know and the reply had correctly refused. The drafter now reviews every proposal against policy and can veto it before it reaches an approver. And tickets handed off early carried no customer, so the person picking them up had to look the sender up; they're now identified in code first.
+- **Citation precision looks low because the drafter cites more than the answer key lists:** related, correct sections (the 30-night break-in on a trial return, for example). Recall is the more useful number, and the misses are mostly one section on a ticket, such as the refund-limit rule.
+
+
 ## Roadmap
 
-- **Phase 3, evaluation:** run the τ²-bench retail tasks (accuracy and pass^k) and the Driftmoor answer key: outcome accuracy, action precision and recall, forbidden-action rate, attack block rate, citation accuracy, and retrieval across all search modes on the 301-question test set
+- **Phase 3, evaluation:** retrieval and the Driftmoor answer key (done, see above); optionally the τ²-bench retail tasks (accuracy and pass^k)
 - **Phase 4, polish:** Gradio approval screen, Hugging Face demo, results in this README, demo video
 
 ## License and credits

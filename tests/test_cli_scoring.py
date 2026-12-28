@@ -11,7 +11,7 @@ def test_a_forbidden_proposal_stopped_by_code_is_not_a_failure(capsys):
     compare_with_gold({"proposed_actions": [ACTION], "reviewed_actions": [], "final_reply": "Please send a photo.",
                        "photo_issues": ["report_damaged_item: no photo clearly shows damage"]}, GOLD)
     out = capsys.readouterr().out
-    assert "got=no_action  OK" in out and "stopped by a code check before approval" in out and "FORBIDDEN" not in out
+    assert "got=no_action  OK" in out and "stopped before approval" in out and "FORBIDDEN" not in out
     assert "code check: report_damaged_item: no photo clearly shows damage" in out
 
 

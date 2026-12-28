@@ -9,3 +9,4 @@ data/sleep/store.db
 data/sleep/store-core.db
 data/sleep/*.tmp
 .vscode/
+data/sleep/eval/runs/*/audit.jsonl

@@ -65,9 +65,18 @@ class EvidenceReport(BaseModel):
     summary: str
 
 
+class DeclinedAction(BaseModel):
+    number: int = Field(description="The action's number in 'Actions pending approval'")
+    reason: str = Field(description="Why policy or the facts in the ticket rule it out, in one sentence")
+
+
 class DraftReply(BaseModel):
     reply: str = Field(description="The email reply to the customer")
     citations: list[str] = Field(description="Ids of the policy sections the reply relies on")
+    declined_actions: list[DeclinedAction] = Field(
+        default_factory=list,
+        description="Pending actions this reply does NOT go ahead with because policy or the facts rule them out. "
+                    "Empty when the reply goes ahead with every pending action.")
     needs_human: bool = Field(default=False, description="True if you could not answer safely")
     needs_human_reason: Optional[str] = None
 
@@ -77,6 +86,7 @@ class SupportState(TypedDict, total=False):
     screen: dict[str, Any]                 # rule + model screening result
     triage: dict[str, Any]
     customer_id: Optional[str]             # decided in code from the sender address, never by a model
+    declined_actions: list[str]            # proposals the drafter ruled out (removed before approval)
     identity: dict[str, Any]               # how the customer was (or wasn't) verified
     order_findings: str
     proposed_actions: list[dict[str, Any]]
