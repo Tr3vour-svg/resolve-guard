@@ -1,12 +1,14 @@
 # Resolve Guard
 
+[![CI/CD](https://github.com/Tr3vour-svg/resolve-guard/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Tr3vour-svg/resolve-guard/actions/workflows/ci-cd.yml) [![Demo on Hugging Face](https://img.shields.io/badge/demo-Hugging%20Face-yellow)](https://huggingface.co/spaces/Tr3vour/resolve-guard)
+
 A multi-agent customer support system for an online store that **can't issue a refund without a person's approval**, and checks every change in code before it happens.
 
 It reads a support ticket (including photo attachments), works out what the customer wants, looks up their orders, checks the store policy, and drafts a reply that cites the policy it relied on. Any change to an order pauses for a person to approve it. The approver's role must match the amount involved, and the action is checked again in code right before it runs.
 
 Built with **LangGraph** (agent workflow), **MCP** (the tools), **Claude** (with any OpenRouter model as an option), a vision model for photos, **Turso** (store database) and **Pinecone** (policy knowledge base).
 
-> Status: **Phases 1 to 3 complete** (prototype, safety layer and rich data, evaluation). **Phase 4 in progress:** the approval page, quick answers and the public demo setup are done; the video and final write-up are next.
+> Status: **Phases 1 to 3 complete** (prototype, safety layer and rich data, evaluation). **Phase 4 in progress:** the approval page, quick answers, the public demo and CI/CD are done; the video and final write-up are next.
 
 ## Two stores
 
@@ -278,27 +280,40 @@ on Hugging Face Spaces:
 - **The hard limit sits outside the code:** give the demo its own Claude API key and set a monthly spend limit on it
   in the Claude Console. Then even a bug in these caps can't cost more than that.
 
-To publish it:
+The demo lives at [huggingface.co/spaces/Tr3vour/resolve-guard](https://huggingface.co/spaces/Tr3vour/resolve-guard)
+and is deployed by GitHub (see CI/CD below). The Space needs its own secrets, added once in the Space's
+**Settings → Variables and secrets**: `CLAUDE_API_KEY` (the demo's own key), and for better policy search
+`OPENROUTER_API_KEY` and `PINECONE_API_KEY` (plus the variable `PINECONE_INDEX` if you changed its name). Without
+the last two the demo uses local keyword search.
 
-1. Create a free account at [huggingface.co](https://huggingface.co), then **New Space**: name `resolve-guard`,
-   SDK **Gradio**, hardware **CPU basic** (free), public.
-2. In the Space's **Settings → Variables and secrets**, add the secret `CLAUDE_API_KEY` (the demo's own key). For
-   better policy search, also add the secrets `OPENROUTER_API_KEY` and `PINECONE_API_KEY`, and the variable
-   `PINECONE_INDEX` if you changed its name. Without them the demo uses local keyword search.
-3. Build the Space folder: `python scripts\build_space.py` (it goes to `..\resolve-guard-space`, with no `.env`,
-   keys or database in it).
-4. Upload it:
-   ```powershell
-   pip install -U huggingface_hub
-   hf auth login                      # paste a write token from huggingface.co/settings/tokens, in your terminal only
-   hf upload <your-username>/resolve-guard ..\resolve-guard-space . --repo-type=space
-   ```
-5. Open the Space's **Logs** tab: the store builds in about 20 seconds, then the page starts. Run step 3 and 4 again
-   to publish changes.
+To deploy by hand instead, for another Space: `python scripts\deploy_space.py --space <owner>/<name>` (it uses
+`HF_TOKEN` or the token from `hf auth login`), or build the folder alone with `python scripts\build_space.py`.
 
 The demo keeps its budget, answer cache and audit log in `logs/`, or in `/data` if you add persistent storage to the
 Space. Without persistent storage they reset when the Space restarts, including the daily budget, which is one more
 reason for the spend limit on the key.
+
+## CI/CD: GitHub to Hugging Face
+
+`.github/workflows/ci-cd.yml` connects the two:
+
+- **Every push and pull request** runs the tests on Python 3.12 (what the Space runs) and 3.13. They're offline and
+  need no API keys, so they cost nothing.
+- **A push to `main` that passes** deploys the demo: `scripts/deploy_space.py` builds the Space folder, uploads it as
+  one commit named after the GitHub commit (deleting files the project no longer has), then waits until the Space has
+  rebuilt and is running. If the Space fails to build or start, the deploy fails and GitHub shows a red mark.
+- Deploys never overlap and are never cancelled halfway. A pull request is tested but never deployed. The workflow
+  can also be started by hand from the Actions tab ("Run workflow").
+
+Setup, once, in the browser:
+
+1. **Hugging Face:** Settings → Access Tokens → Create new token → **Fine-grained**. Under repository permissions,
+   add the Space `Tr3vour/resolve-guard` with **write** access, and nothing else. Copy the token.
+2. **GitHub:** the repo's Settings → Secrets and variables → Actions → New repository secret. Name `HF_TOKEN`,
+   paste the token.
+
+The token only ever lives in GitHub's encrypted secrets, and it can't touch anything but this one Space. The
+demo's Claude key stays in the Space's settings, so GitHub never sees it.
 
 ### Choosing models
 
@@ -317,6 +332,7 @@ The tests use scripted fake models and the real MCP servers. They check, among o
 - greetings, thanks and "who are you?" are answered without any model call (the screening model included), anything more goes to the agents, and attacks are still screened first
 - the answer cache saves only general answers (never with an order, photos, actions, account lookups or personal details in the reply), serves a repeated question to the next customer with their own name, never confuses two products, and drops answers that are too old or written under an older policy
 - the assistant uses its own name, says it's an AI, and never mentions Claude or Anthropic
+- the deploy script uploads only the Space folder (never keys, logs or databases), names the GitHub commit, and fails when the Space doesn't build or start
 - the demo's limits: message length, photos, one ticket at a time and a daily allowance per visitor, a daily budget remembered across restarts, greetings not counted, and visitors told apart by a salted hash
 - the approval desk runs tickets in the background, waits for a decision, carries out approved actions and skips rejected ones, refuses decisions without a name or on tickets that aren't waiting, stops at its spending limit, and accepts only real images as uploads; the page explains each kind of case and warns when an approval will be blocked
 - the SQL store gives exactly the same answer as the seed data for every answer-key action, commits real actions in one transaction, leaves the data unchanged after a preview or a failed action, and works with the libSQL driver Turso uses
@@ -349,7 +365,7 @@ resolve_guard/
 data/
   sleep/                 db.json, policies/ (core + library/), eval/, tickets.jsonl, gold.jsonl, photos/
   retail/                τ²-bench data (MIT licence)
-scripts/                 build_space.py (the Hugging Face demo folder), expand_store.py, seed_turso.py, index_policies.py, generators for the world, tickets, photos and
+scripts/                 build_space.py and deploy_space.py (the Hugging Face demo), expand_store.py, seed_turso.py, index_policies.py, generators for the world, tickets, photos and
                          policy library (library/), build_retrieval_eval.py, eval_retrieval.py
 tests/                   offline tests
 ```

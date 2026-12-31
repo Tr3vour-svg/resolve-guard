@@ -1,0 +1,70 @@
+# CI/CD: every push and pull request runs the tests; a push to main that passes deploys the demo to Hugging Face.
+#
+# Setup (once, in the browser):
+#   1. Hugging Face: create a fine-grained access token that can write to the Space Tr3vour/resolve-guard only.
+#   2. GitHub: Settings > Secrets and variables > Actions > New repository secret, named HF_TOKEN.
+# The Space's own secrets (CLAUDE_API_KEY, and optionally OPENROUTER_API_KEY, PINECONE_API_KEY) stay in the Space's
+# settings on Hugging Face. GitHub never sees them, and the tests never need them.
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]  # 3.12 is what the Space runs, 3.13 what the project is developed on
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Run the tests (offline, no API keys)
+        run: python -m pytest -q
+
+  deploy:
+    name: Deploy to Hugging Face
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: deploy-space
+      cancel-in-progress: false  # never stop a deploy halfway; the next one waits its turn
+    environment:
+      name: huggingface
+      url: https://huggingface.co/spaces/Tr3vour/resolve-guard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the Hugging Face client
+        run: pip install "huggingface_hub>=1.0"
+      - name: Check the token is set
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Add the HF_TOKEN repository secret (see the top of this file) to deploy."
+            exit 1
+          fi
+      - name: Build, upload and wait for the Space to run
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python scripts/deploy_space.py --space Tr3vour/resolve-guard
