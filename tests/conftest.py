@@ -6,6 +6,7 @@ import os
 os.environ["STORE_BACKEND"] = "local"
 os.environ["POLICY_BACKEND"] = "local"
 os.environ["STORE_SIZE"] = "core"  # the 1,500 original customers plus their new records: quick to copy
+os.environ["ANSWER_CACHE"] = "off"  # tests that use the answer cache give it a temporary file
 
 import pytest  # noqa: E402
 

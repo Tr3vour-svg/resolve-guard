@@ -77,6 +77,11 @@ class DraftReply(BaseModel):
         default_factory=list,
         description="Pending actions this reply does NOT go ahead with because policy or the facts rule them out. "
                     "Empty when the reply goes ahead with every pending action.")
+    general_answer: bool = Field(
+        default=False,
+        description="True only if this reply answers a general question (products, policy, how things work) and "
+                    "contains nothing about this customer, their account, orders or situation, so it could be sent "
+                    "unchanged to any customer who asked the same question.")
     needs_human: bool = Field(default=False, description="True if you could not answer safely")
     needs_human_reason: Optional[str] = None
 
@@ -101,4 +106,5 @@ class SupportState(TypedDict, total=False):
     final_reply: str
     citations: list[str]
     escalation: Optional[dict[str, Any]]
+    quick: Optional[dict[str, Any]]        # answered without the agents: small talk or the answer cache
     trace: Annotated[list[dict[str, Any]], operator.add]

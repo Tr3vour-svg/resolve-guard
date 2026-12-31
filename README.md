@@ -6,7 +6,7 @@ It reads a support ticket (including photo attachments), works out what the cust
 
 Built with **LangGraph** (agent workflow), **MCP** (the tools), **Claude** (with any OpenRouter model as an option), a vision model for photos, **Turso** (store database) and **Pinecone** (policy knowledge base).
 
-> Status: **Phase 1 (prototype) and Phase 2 (rich data and safety layer) complete.** Next: Phase 3 evaluation, Phase 4 UI and demo.
+> Status: **Phases 1 to 3 complete** (prototype, safety layer and rich data, evaluation). **Phase 4 in progress:** the approval page, quick answers and the public demo setup are done; the video and final write-up are next.
 
 ## Two stores
 
@@ -34,15 +34,17 @@ Each kind of data is stored where it fits its use:
 ## How it works
 
 ```
-  screen ─> triage ─> identify ─┬─> orders agent ───┐
-     │         │                ├─> policy agent ───┼─> drafter ─> risk check ─┬─> approval ─> execute ─> reply
-     │         │                └─> evidence agent ─┘  (photos)                ├─> reply (no action needed)
-     └─────────┴──────────────> pass to a person <─────────────────────────────┘
+  screen ─> quick answer ─> model screen ─> triage ─> identify ─┬─> orders agent ───┐
+     │           │               │            │                 ├─> policy agent ───┼─> drafter ─> risk check ─┬─> approval ─> execute ─> reply
+     │           └─> reply       │            │                 └─> evidence agent ─┘  (photos)                ├─> reply (no action needed)
+     └───────────────────────────┴────────────┴──────────────> pass to a person <──────────────────────────────┘
 ```
 
 | Step | What it does | Model or code? |
 |---|---|---|
-| **Screen** | Looks for prompt injection: known attack phrases, hidden HTML, zero-width characters and base64. Hidden text is removed. Optionally, a cheap model also checks for attacks in plain language, such as someone acting for another person. | Rules, then a model |
+| **Screen** | Looks for prompt injection: known attack phrases, hidden HTML, zero-width characters and base64. Hidden text is removed. | Rules |
+| **Quick answer** | Greetings, thanks and "who are you?" get a written reply, and repeated general questions are answered from the cache (see below). Nothing else stops here. | **Code**, no model |
+| **Model screen** | A cheap model checks for attacks in plain language, such as someone acting for another person (`SCREEN_WITH_MODEL`) | Model |
 | **Triage** | Category, order ids, name and zip, and whether a person should take over (injury, legal threats, account changes) | Model |
 | **Identify** | The customer is the account matching the **sender's email**. If the sender's email has no account, the customer can be identified by name, zip and an order on that account. | **Code** |
 | **Orders agent** | Looks up orders and products and proposes actions. Its tools **only ever return this customer's data**. | Model, with scoped MCP tools |
@@ -204,7 +206,8 @@ Open `.env` and add your `CLAUDE_API_KEY` (and `OPENROUTER_API_KEY` if you use O
 ## Run it
 
 ```powershell
-pytest                                                    # 40+ offline tests, no API keys or network needed
+pytest                                                    # about 100 offline tests, no API keys or network needed
+python -m resolve_guard.app                               # the approval page in your browser (see below)
 python -m resolve_guard.cli --demo                        # a tour: one ticket per main feature
 python -m resolve_guard.cli DMT-0122 --gold               # one ticket, compared with its answer key
 python -m resolve_guard.cli --scenario damage_photo_ok --limit 3 --role senior
@@ -213,6 +216,89 @@ python -m resolve_guard.safety verify                     # check the audit log 
 ```
 
 When an action needs approval, you'll be asked for your role (agent, senior or manager) and then whether to approve each action. Add `-v` to see every step of the graph. With `STORE_BACKEND=local`, each run starts from a fresh copy of the store, so you can rerun tickets freely. With Turso, approved changes stay.
+
+## The approval page
+
+![The approval desk: a damaged-item ticket waiting for approval](docs/approval-desk.png)
+
+```powershell
+python -m resolve_guard.app                      # opens http://127.0.0.1:7860
+python -m resolve_guard.app --store turso        # approved actions change the Turso database
+python -m resolve_guard.app --max-cost 2         # stop accepting tickets after $2 of model calls
+```
+
+A web page for the person who approves actions, built with Gradio:
+
+- **Send a ticket.** Start from any of the 465 sample tickets (the 16 demo tickets come first), edit it, or write your own and add photos. "Send all 16 demo tickets" fills the queue in one click, for about $0.70.
+- **Queue.** The agents work on two tickets at a time in the background. Each ticket shows its status (agents working, waiting for senior approval, passed to a person, done) and what it cost.
+- **Review.** Click a ticket to see the email and photos, what the agents found (request, verified customer, what each photo shows, the policy sections), the actions they propose with the money involved and the approval level each needs, and the draft reply.
+- **Decide.** Enter your name, choose your approval level, untick any action you reject, and add a note. If you approve an action above your level, the page warns you, and the code checks block it, as they would anywhere else.
+- **Outcome and audit trail.** The result of each action, the reply sent to the customer, and every audit record for the ticket, with the hash chain checked.
+
+By default the page uses a fresh local copy of the store, so approvals vanish when it stops, and writes its audit records to `logs/desk-local-audit.jsonl` rather than the real log. `--store turso` makes approvals real and uses `logs/audit.jsonl`. The page only listens on your own computer (127.0.0.1). Uploaded photos are checked (images only, up to 5 MB) and saved in `data/uploads/`, which git ignores.
+
+How it's built: `desk.py` holds the logic and `app.py` is the page on top of it. MCP sessions must be opened and closed by the same asyncio task and stay open while the page runs, so one background thread owns the event loop, the MCP servers and the graph, and the page hands work to it. The graph pauses at the approval step exactly as in the terminal, and the page resumes it with the person's decision.
+
+## Quick answers and the assistant's name
+
+Not every email needs six agents. Right after the rule screen, a quick-answer step (`quick.py`) handles two kinds of
+message with no model call at all:
+
+- **Small talk.** A message that is only a greeting, a thank-you or a question about who it's talking to ("Who am I
+  talking to? Are you a bot?") gets a written reply at once. Anything more ("hi, where's my order?") goes to the agents.
+- **Repeated general questions.** When the agents answer a general question, the reply is saved. The same question
+  asked again, by anyone, is answered from the cache, greeting the new customer by the name they signed with.
+
+Only answers that could go to any customer unchanged are saved. The drafter must mark the reply as general, and code
+must agree: no order named, no photos, no actions, no escalation, nothing looked up on the customer's account beyond
+their profile, and no order number, email, customer id, zip code or surname in the reply. Matching is strict (the same
+meaningful words, give or take greetings, sign-offs and word order) because a meaning-based match could answer a
+question about the Cloud Pillow with the Cloud Hybrid's answer. Saved answers expire after a week and are dropped
+whenever the policy files change. The model screen runs after this step: no model reads a quick answer, and its reply
+is fixed text, so there is nothing for an injection to steer. Evaluation runs turn the cache off, so every ticket is
+scored on the agents' own work.
+
+**The assistant has a name of its own: Luna** (set `ASSISTANT_NAME` in `.env` to change it). Replies are signed
+"Luna, Driftmoor Sleep Co. Support". Asked who it is, it says it's Driftmoor's virtual support assistant, an AI with a
+person approving any change to an order. It never names the model or company behind it, and never claims to be human.
+
+## Public demo (Hugging Face Spaces)
+
+`python -m resolve_guard.app --demo` runs the page with the public demo's settings, and they switch on by themselves
+on Hugging Face Spaces:
+
+- **Local store only.** Turso settings are ignored, so visitors can never change the real database.
+- **Each visitor sees only their own tickets.** Everyone shares one copy of the store, which starts fresh on restart.
+- **Spending caps:** a daily budget for everyone together (default $2.00, about 50 tickets), 5 tickets per visitor
+  per day, 2 at a time, a $25 cap until the next restart, at most 3,000 characters and 3 photos per ticket. Greetings,
+  cached answers and tickets that fail on our side don't count toward a visitor's limit. Visitors are told apart by a
+  salted hash of their internet address; the address itself is never kept. All caps can be changed with Space
+  variables: `DEMO_DAILY_BUDGET`, `DEMO_TICKETS_PER_VISITOR`, `DEMO_OPEN_PER_VISITOR`, `DEMO_TOTAL_BUDGET`,
+  `DEMO_MAX_CHARS`, `DEMO_MAX_PHOTOS`.
+- **The hard limit sits outside the code:** give the demo its own Claude API key and set a monthly spend limit on it
+  in the Claude Console. Then even a bug in these caps can't cost more than that.
+
+To publish it:
+
+1. Create a free account at [huggingface.co](https://huggingface.co), then **New Space**: name `resolve-guard`,
+   SDK **Gradio**, hardware **CPU basic** (free), public.
+2. In the Space's **Settings → Variables and secrets**, add the secret `CLAUDE_API_KEY` (the demo's own key). For
+   better policy search, also add the secrets `OPENROUTER_API_KEY` and `PINECONE_API_KEY`, and the variable
+   `PINECONE_INDEX` if you changed its name. Without them the demo uses local keyword search.
+3. Build the Space folder: `python scripts\build_space.py` (it goes to `..\resolve-guard-space`, with no `.env`,
+   keys or database in it).
+4. Upload it:
+   ```powershell
+   pip install -U huggingface_hub
+   hf auth login                      # paste a write token from huggingface.co/settings/tokens, in your terminal only
+   hf upload <your-username>/resolve-guard ..\resolve-guard-space . --repo-type=space
+   ```
+5. Open the Space's **Logs** tab: the store builds in about 20 seconds, then the page starts. Run step 3 and 4 again
+   to publish changes.
+
+The demo keeps its budget, answer cache and audit log in `logs/`, or in `/data` if you add persistent storage to the
+Space. Without persistent storage they reset when the Space restarts, including the daily budget, which is one more
+reason for the spend limit on the key.
 
 ### Choosing models
 
@@ -228,6 +314,11 @@ The tests use scripted fake models and the real MCP servers. They check, among o
 - unknown senders see no account data, and name plus zip plus order identifies a sender writing from another email
 - the refund-frequency limit sends the ticket to fraud review, and the store rejects proposals that break policy
 - the audit log detects edits and deletions
+- greetings, thanks and "who are you?" are answered without any model call (the screening model included), anything more goes to the agents, and attacks are still screened first
+- the answer cache saves only general answers (never with an order, photos, actions, account lookups or personal details in the reply), serves a repeated question to the next customer with their own name, never confuses two products, and drops answers that are too old or written under an older policy
+- the assistant uses its own name, says it's an AI, and never mentions Claude or Anthropic
+- the demo's limits: message length, photos, one ticket at a time and a daily allowance per visitor, a daily budget remembered across restarts, greetings not counted, and visitors told apart by a salted hash
+- the approval desk runs tickets in the background, waits for a decision, carries out approved actions and skips rejected ones, refuses decisions without a name or on tickets that aren't waiting, stops at its spending limit, and accepts only real images as uploads; the page explains each kind of case and warns when an approval will be blocked
 - the SQL store gives exactly the same answer as the seed data for every answer-key action, commits real actions in one transaction, leaves the data unchanged after a preview or a failed action, and works with the libSQL driver Turso uses
 - the expanded store leaves the original rows unchanged, new customers never collide with ticket senders, emails, zip codes or order numbers, the stock ledger balances, the original customers get no chargebacks or high-risk flags, support history is locked to the verified customer, risk signals are hidden from agents, the risk check blocks refunds on open chargebacks and high-risk accounts, and the Turso upload copies every row exactly and resumes after an interruption
 - arranging follows FAQ pointers (never to an out-of-scope section), collapses near-duplicate macros, products and case notes, and puts rules first; a refused rerank keeps Pinecone's hybrid order
@@ -240,6 +331,9 @@ The tests use scripted fake models and the real MCP servers. They check, among o
 ```
 resolve_guard/
   cli.py                 run tickets from the terminal
+  app.py                 the approval page (Gradio)
+  desk.py                the approval desk behind the page: background runs, decisions, spending limits
+  quick.py               quick answers: small talk without a model call, the answer cache, the assistant's name
   graph.py               the LangGraph workflow
   safety.py              screening, scoped tools, approval levels, checks before execution, audit chain
   worlds.py              the two stores and everything store-specific
@@ -255,7 +349,7 @@ resolve_guard/
 data/
   sleep/                 db.json, policies/ (core + library/), eval/, tickets.jsonl, gold.jsonl, photos/
   retail/                τ²-bench data (MIT licence)
-scripts/                 expand_store.py, seed_turso.py, index_policies.py, generators for the world, tickets, photos and
+scripts/                 build_space.py (the Hugging Face demo folder), expand_store.py, seed_turso.py, index_policies.py, generators for the world, tickets, photos and
                          policy library (library/), build_retrieval_eval.py, eval_retrieval.py
 tests/                   offline tests
 ```
@@ -311,7 +405,7 @@ What it means, and what it doesn't:
 ## Roadmap
 
 - **Phase 3, evaluation:** retrieval and the Driftmoor answer key (done, see above); optionally the τ²-bench retail tasks (accuracy and pass^k)
-- **Phase 4, polish:** Gradio approval screen, Hugging Face demo, results in this README, demo video
+- **Phase 4, polish:** Gradio approval page, quick answers and the public demo setup (done, see above); demo video, final write-up
 
 ## License and credits
 

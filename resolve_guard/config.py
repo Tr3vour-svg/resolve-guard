@@ -40,6 +40,8 @@ ROLE_DEFAULTS = {
 MIN_TRIAGE_CONFIDENCE = float(os.getenv("MIN_TRIAGE_CONFIDENCE", "0.6"))
 # Second, model-based injection screen after the rules (costs one cheap call per ticket).
 SCREEN_WITH_MODEL = os.getenv("SCREEN_WITH_MODEL", "on").lower() not in ("off", "0", "false")
+# The name the assistant uses with customers. It says it's an AI if asked, but never names the model behind it.
+ASSISTANT_NAME = (os.getenv("ASSISTANT_NAME") or "Luna").strip()
 # Max model calls per agent run, so a confused agent can't loop forever.
 MAX_AGENT_STEPS = int(os.getenv("MAX_AGENT_STEPS", "16"))
 

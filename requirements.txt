@@ -11,5 +11,6 @@ httpx>=0.27
 pillow>=10
 python-dotenv>=1.0
 pydantic>=2.10
+gradio>=6.30,<7          # the approval page
 pytest>=8
 pytest-asyncio>=1.0

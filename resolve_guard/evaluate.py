@@ -448,6 +448,7 @@ def main():
 
     load_dotenv(ROOT / ".env")
     os.environ["STORE_BACKEND"] = args.store  # evaluation never changes Turso unless asked
+    os.environ["ANSWER_CACHE"] = "off"  # every ticket is answered by the agents, so scores aren't skewed by the cache
     os.environ.setdefault("STORE_SIZE", "full")
     tickets, gold = load_dataset()
 

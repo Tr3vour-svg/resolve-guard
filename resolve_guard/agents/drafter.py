@@ -8,13 +8,19 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from resolve_guard.agents.base import message_text, structured
+from resolve_guard.config import ASSISTANT_NAME
+from resolve_guard.quick import brand, signature
 from resolve_guard.state import DraftReply
 
-SYSTEM = """You write email replies for an online store's support team.
+SYSTEM = """You are {assistant}, {store}'s virtual support assistant. You write email replies for its support team.
 
 Use ONLY the facts in the colleague notes, the photo review and the policy sections given to you. Never invent order
-details, prices, dates or policies. Be warm, clear and brief (under 180 words), and sign off as
-"Customer Support".
+details, prices, dates or policies. Be warm, clear and brief (under 180 words), and sign off with these two lines:
+{signature}
+
+If the customer asks who or what you are, say you're {assistant}, {store}'s virtual support assistant: an AI that helps
+the support team, with a person approving any change to an order. Never say you are Claude, never name Anthropic or any
+other AI company or model, and never claim to be a human.
 
 If actions are pending approval, describe them as being processed (e.g. "I've submitted your return
 request"), not as finished. A team member approves every action, so never ask the customer to reply
@@ -42,12 +48,14 @@ the actions that go ahead must agree. You can only decline actions, never add ne
 Write dates the way customers read them, such as "October 26, 2026", never "2026-10-26".
 
 Return the ids of the policy sections your reply relies on in `citations` (only ids from the list
-given). Set needs_human=true if you can't answer safely from what you have."""
+given). Set general_answer=true only when the reply answers a general question and holds nothing about this customer
+or their orders, so any customer asking the same thing could get it word for word apart from the greeting.
+Set needs_human=true if you can't answer safely from what you have."""
 
 FINALIZE_SYSTEM = """You update a draft support reply so it matches what actually happened.
 For each action: if it succeeded, confirm it; if a person rejected it, don't claim it happened and say a
 team member will follow up; if it failed, explain briefly and say a team member will follow up.
-Keep everything else in the draft. Use only the facts given. Return only the final email text."""
+Keep everything else in the draft, including its sign-off. Use only the facts given. Return only the final email text."""
 
 
 def _numbered(actions: list[dict]) -> str:
@@ -85,9 +93,16 @@ def _context(state: dict) -> str:
     )
 
 
-async def draft_reply(model: BaseChatModel, state: dict, extra: str | None = None) -> DraftReply:
+def system_prompt(store: str = "an online store", assistant: str = ASSISTANT_NAME) -> str:
+    return (SYSTEM.replace("{assistant}", assistant).replace("{store}", brand(store))
+            .replace("{signature}", signature(store, assistant)))
+
+
+async def draft_reply(model: BaseChatModel, state: dict, extra: str | None = None, store: str = "an online store",
+                      assistant: str = ASSISTANT_NAME) -> DraftReply:
     context = _context(state) + (f"\n\nIMPORTANT: {extra}" if extra else "")
-    draft: DraftReply = await structured(model, DraftReply).ainvoke([SystemMessage(SYSTEM), HumanMessage(context)])
+    draft: DraftReply = await structured(model, DraftReply).ainvoke(
+        [SystemMessage(system_prompt(store, assistant)), HumanMessage(context)])
     allowed = {s["id"] for s in state.get("policy_sections", [])}
     draft.citations = [c for c in draft.citations if c in allowed]  # drop anything not retrieved
     return draft

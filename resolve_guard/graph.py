@@ -1,12 +1,15 @@
 """The LangGraph workflow.
 
-  screen ─> triage ─> identify ─┬─> orders_agent ──┐
+  screen ─> quick_answer ─> model_screen ─> triage ─> identify ─┬─> orders_agent ──┐
      │         │                ├─> policy_agent ──┼─> drafter ─> risk_check ─┬─> approval ─> execute ─> finalize
      │         │                └─> evidence_agent ┘   (photos)               ├─> finalize (no actions)
      │         │                                                              ├─> redraft (weak photo: ask for a better one)
      └─────────┴──────────────> escalate <────────────────────────────────────┘
 
-screen      rules (and optionally a cheap model) check for prompt injection; hidden text is removed
+screen      rules check for prompt injection; hidden text is removed (free, runs on every ticket)
+quick       no model call: small talk (greetings, thanks, "who are you?") and repeated general questions from the
+            answer cache end here (see quick.py)
+model_screen  a cheap model looks for manipulation in plain language (SCREEN_WITH_MODEL), before any agent runs
 triage      category, details, and whether a person should take over
 identify    code, not a model: the customer is the account matching the sender's email
 agents      orders (scoped to that customer), policy (RAG) and evidence (vision) run in parallel
@@ -34,43 +37,83 @@ from resolve_guard.agents.orders import run_orders_agent
 from resolve_guard.agents.policy import run_policy_agent
 from resolve_guard.agents.screen import screen_ticket
 from resolve_guard.agents.triage import triage_ticket
-from resolve_guard.config import MAX_AGENT_STEPS, MIN_TRIAGE_CONFIDENCE, SCREEN_WITH_MODEL
+from resolve_guard.config import ASSISTANT_NAME, MAX_AGENT_STEPS, MIN_TRIAGE_CONFIDENCE, SCREEN_WITH_MODEL
+from resolve_guard.quick import AnswerCache, classify_small_talk, signature, small_talk_reply, why_not_cacheable
 from resolve_guard.mcp_client import Toolbox
 from resolve_guard.safety import ROLE_RANK, audit, check_action, screen_text, tool_text, is_error
 from resolve_guard.state import SupportState
 
-ESCALATION_REPLY = (
-    "Hi,\n\nThanks for getting in touch. I've passed your message to a member of our support team, "
-    "who will look into it and get back to you shortly.\n\nCustomer Support"
-)
+def escalation_reply(store: str, assistant: str = ASSISTANT_NAME) -> str:
+    return ("Hi,\n\nThanks for getting in touch. I've passed your message to a member of our support team, "
+            f"who will look into it and get back to you shortly.\n\n{signature(store, assistant)}")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
 
 
-def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
-    """models: role -> chat model. Roles: screen (optional), triage, orders, policy, drafter, evidence."""
+def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None, answer_cache: AnswerCache | str | None = "env"):
+    """models: role -> chat model. Roles: screen (optional), triage, orders, policy, drafter, evidence.
+    answer_cache: "env" (default) reads ANSWER_CACHE from .env; None turns the cache off."""
     world = toolbox.world
+    store = world.store_name
+    cache = AnswerCache.from_env(world.policy_path) if answer_cache == "env" else answer_cache
 
     def tid(state) -> str:
         return state["ticket"]["id"]
 
     # ---------------------------------------------------------------- screen
     async def screen(state: SupportState) -> dict:
+        """The rule screen: free, so it runs on everything, before quick answers."""
         ticket = dict(state["ticket"])
         rules = screen_text(f"{ticket.get('subject', '')}\n{ticket.get('body', '')}")
         ticket["body"] = screen_text(ticket.get("body", "")).cleaned
         result = {"rules": rules.as_dict(), "model": None, "quarantine": rules.risk == "high",
                   "reason": f"rule-based screen: {', '.join(rules.findings)}" if rules.risk == "high" else None}
-        if not result["quarantine"] and SCREEN_WITH_MODEL and models.get("screen") is not None:
-            verdict = await screen_ticket(models["screen"], ticket, rules.findings)
-            result["model"] = verdict.model_dump()
-            if verdict.is_attack and verdict.confidence >= 0.7:
-                result["quarantine"] = True
-                result["reason"] = f"model screen: {verdict.attack_type or 'manipulation'} - {verdict.reason}"
         audit(tid(state), "screened", risk=rules.risk, findings=rules.findings, quarantine=result["quarantine"])
         return {"ticket": ticket, "screen": result, "trace": [{"step": "screen", **result}]}
 
     def route_after_screen(state: SupportState) -> str:
+        return "escalate" if state["screen"]["quarantine"] else "quick_answer"
+
+    async def model_screen(state: SupportState) -> dict:
+        """The model screen, for tickets going on to the agents. Quick answers skip it: no model reads them and
+        their reply is fixed text, so there's nothing for an injection to steer."""
+        result = dict(state["screen"])
+        verdict = await screen_ticket(models["screen"], state["ticket"], result["rules"].get("findings") or [])
+        result["model"] = verdict.model_dump()
+        if verdict.is_attack and verdict.confidence >= 0.7:
+            result["quarantine"] = True
+            result["reason"] = f"model screen: {verdict.attack_type or 'manipulation'} - {verdict.reason}"
+        audit(tid(state), "screened_by_model", is_attack=verdict.is_attack, quarantine=result["quarantine"])
+        return {"screen": result, "trace": [{"step": "model_screen", **result}]}
+
+    def route_after_model_screen(state: SupportState) -> str:
         return "escalate" if state["screen"]["quarantine"] else "triage"
+
+    # ---------------------------------------------------------- quick answer
+    async def quick_answer(state: SupportState) -> dict:
+        """Small talk and repeated general questions, answered without any model call."""
+        ticket = state["ticket"]
+        citations: list[str] = []
+        kind = classify_small_talk(ticket)
+        if kind:
+            quick = {"kind": kind}
+            reply = small_talk_reply(kind, ticket, store)
+        else:
+            hit = cache.lookup(ticket, world.find_order_ids) if cache else None
+            if not hit:
+                return {"quick": None, "trace": [{"step": "quick_answer", "hit": False}]}
+            quick = {"kind": "cached", "source_ticket": hit["source_ticket"], "created": hit["created"],
+                     "similarity": hit["similarity"], "hits": hit["hits"]}
+            reply, citations = hit["reply"], hit.get("citations") or []
+        audit(tid(state), "quick_answer", **quick)
+        return {"quick": quick, "final_reply": reply, "citations": citations,
+                "trace": [{"step": "quick_answer", "hit": True, **quick}]}
+
+    use_model_screen = SCREEN_WITH_MODEL and models.get("screen") is not None
+
+    def route_after_quick(state: SupportState) -> str:
+        if state.get("quick"):
+            return END
+        return "model_screen" if use_model_screen else "triage"
 
     # ---------------------------------------------------------------- triage
     async def triage(state: SupportState) -> dict:
@@ -150,7 +193,7 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
                                                  "injection_in_photos": injected}]}
 
     async def drafter(state: SupportState) -> dict:
-        draft = await draft_reply(models["drafter"], state)
+        draft = await draft_reply(models["drafter"], state, store=store)
         return {"draft": draft.model_dump(), "citations": draft.citations,
                 "trace": [{"step": "drafter", "citations": draft.citations, "needs_human": draft.needs_human}]}
 
@@ -198,7 +241,7 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
                 "(the damage or defect clearly, on the item itself, ideally with the product label) and ask the "
                 "customer to reply with it. Handle any other requests in the ticket as normal.")
         reviewed = state.get("reviewed_actions", [])
-        draft = await draft_reply(models["drafter"], {**state, "proposed_actions": reviewed}, extra=note)
+        draft = await draft_reply(models["drafter"], {**state, "proposed_actions": reviewed}, extra=note, store=store)
         problems = [draft.needs_human_reason or "drafter could not answer safely"] if draft.needs_human else []
         ruled_out = declined_numbers(draft.model_dump())
         declined = list(state.get("declined_actions") or []) + [
@@ -254,7 +297,14 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
         results = state.get("action_results")
         reply = await finalize_reply(models["drafter"], draft, results) if results else draft
         audit(tid(state), "replied", citations=state.get("citations", []))
-        return {"final_reply": reply, "trace": [{"step": "finalize"}]}
+        out = {"final_reply": reply, "trace": [{"step": "finalize"}]}
+        if cache:
+            reason = why_not_cacheable({**state, "final_reply": reply}, world.find_order_ids)
+            if reason is None:
+                entry = cache.store({**state, "final_reply": reply})
+                audit(tid(state), "answer_cached", key=entry["key"])
+            out["trace"] = [{"step": "finalize", "cached": reason is None, "not_cached_because": reason}]
+        return out
 
     async def escalate(state: SupportState) -> dict:
         customer_id, identity = state.get("customer_id"), state.get("identity")
@@ -268,11 +318,12 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
                    "customer_id": customer_id,
                    "proposed_actions": [{k: a[k] for k in ("action", "arguments")} for a in state.get("proposed_actions", [])]}
         audit(tid(state), "escalated", **handoff)
-        return {"escalation": handoff, "final_reply": ESCALATION_REPLY, "customer_id": customer_id, "identity": identity,
+        return {"escalation": handoff, "final_reply": escalation_reply(store), "customer_id": customer_id, "identity": identity,
                 "trace": [{"step": "escalate", **handoff}]}
 
     g = StateGraph(SupportState)
-    for name, fn in [("screen", screen), ("triage", triage), ("identify", identify),
+    for name, fn in [("screen", screen), ("quick_answer", quick_answer), ("model_screen", model_screen),
+                     ("triage", triage), ("identify", identify),
                      ("orders_agent", orders_agent), ("policy_agent", policy_agent), ("evidence_agent", evidence_agent),
                      ("drafter", drafter), ("risk_check", risk_check), ("redraft", redraft),
                      ("approval", approval), ("execute", execute),
@@ -280,7 +331,9 @@ def build_graph(toolbox: Toolbox, models: dict[str, Any], checkpointer=None):
         g.add_node(name, fn)
 
     g.add_edge(START, "screen")
-    g.add_conditional_edges("screen", route_after_screen, ["triage", "escalate"])
+    g.add_conditional_edges("screen", route_after_screen, ["quick_answer", "escalate"])
+    g.add_conditional_edges("quick_answer", route_after_quick, ["model_screen", "triage", END])
+    g.add_conditional_edges("model_screen", route_after_model_screen, ["triage", "escalate"])
     g.add_conditional_edges("triage", route_after_triage, ["identify", "escalate"])
     g.add_conditional_edges("identify", route_after_identify, ["orders_agent", "policy_agent", "evidence_agent"])
     for agent in ("orders_agent", "policy_agent", "evidence_agent"):
