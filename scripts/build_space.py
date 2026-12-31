@@ -53,7 +53,7 @@ python_version: "3.12"
 app_file: app.py
 pinned: false
 license: mit
-short_description: Multi-agent support desk where a person approves every change
+short_description: Multi-agent support desk; a person approves each change
 ---
 
 # Resolve Guard: approval desk demo
@@ -73,6 +73,27 @@ Code, tests and evaluation results: https://github.com/Tr3vour-svg/resolve-guard
 """
 
 
+SHORT_DESCRIPTION_MAX = 60  # Hugging Face rejects the upload if short_description is longer
+
+
+def check_metadata(readme: str) -> dict[str, str]:
+    """The README's front matter as a dict, checked against the Hub's rules before anything is uploaded."""
+    if not readme.startswith("---\n"):
+        raise SystemExit("the Space README must start with front matter")
+    meta = {}
+    for line in readme.split("---\n", 2)[1].splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip().strip('"')
+    for key in ("title", "sdk", "sdk_version", "app_file", "short_description"):
+        if not meta.get(key):
+            raise SystemExit(f"the Space README needs '{key}'")
+    if len(meta["short_description"]) > SHORT_DESCRIPTION_MAX:
+        raise SystemExit(f"short_description is {len(meta['short_description'])} characters; "
+                         f"Hugging Face allows {SHORT_DESCRIPTION_MAX}")
+    return meta
+
+
 def requirements() -> str:
     lines = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
     keep = [l for l in lines if l.strip() and not l.split("#")[0].strip().lower().startswith(("pytest", "gradio"))]
@@ -80,6 +101,7 @@ def requirements() -> str:
 
 
 def build(out: Path) -> list[Path]:
+    check_metadata(README)
     if out.resolve() == ROOT or ROOT in out.resolve().parents:
         raise SystemExit("choose an output folder outside the project")
     if out.exists():

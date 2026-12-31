@@ -73,3 +73,14 @@ def test_no_wait_only_uploads(monkeypatch):
     api = FakeApi([("BUILD_ERROR", None)])
     run(monkeypatch, api, "--no-wait", "--space", "someone/other")
     assert api.uploaded["repo_id"] == "someone/other"
+
+
+def test_space_readme_meets_the_hubs_rules():
+    from build_space import README, SHORT_DESCRIPTION_MAX, check_metadata
+
+    meta = check_metadata(README)
+    assert len(meta["short_description"]) <= SHORT_DESCRIPTION_MAX
+    assert meta["sdk"] == "gradio" and meta["app_file"] == "app.py"
+    too_long = README.replace(meta["short_description"], "x" * 61)
+    with pytest.raises(SystemExit, match="61 characters"):
+        check_metadata(too_long)
